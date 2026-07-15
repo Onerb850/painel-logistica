@@ -6,6 +6,7 @@ st.set_page_config(page_title="Painel Estoque e Produção", layout="wide")
 
 # --- FUNÇÕES AUXILIARES ---
 def parse_data(d):
+    """Converte datas em formatos variados para o padrão Datetime do Python"""
     d_str = str(d).split('.')[0] 
     if d_str.isdigit() and len(d_str) >= 7:
         d_str = d_str.zfill(8) 
@@ -16,55 +17,66 @@ def parse_data(d):
     return pd.to_datetime(d, errors='coerce')
 
 def prioridade_fabrica(fab):
+    """Garante que as fábricas focais fiquem sempre no topo das tabelas"""
     f = str(fab).lower()
     if any(x in f for x in ['pernambuco', 'aquiraz', 'teresina', 'joão pessoa', 'joao pessoa']):
         return 1
     return 2 
 
 def limpar_nome_produto(nome):
+    """Remove o código numérico e a barra, deixando só a descrição textual do produto"""
     nome_str = str(nome)
     if '|' in nome_str:
         return nome_str.split('|')[1].strip()
     return nome_str.strip()
 
 def extrair_codigo(nome_original):
+    """Extrai apenas o código numérico que vem antes da barra"""
     nome_str = str(nome_original)
     if '|' in nome_str:
         return nome_str.split('|')[0].strip()
     return "---"
 
+# --- FUNÇÃO DE CORES (TONS ULTRA-CLAROS DO STREAMLIT) ---
 def destacar_fabricas(row):
+    """Aplica uma cor de fundo super suave à linha inteira"""
     fab = str(row['Fabrica']).lower()
+    
     if 'aquiraz' in fab:
-        cor = 'background-color: #E8F4F8; color: #000000;'
+        cor = 'background-color: #E8F4F8; color: #000000;' # Azul super claro
     elif 'teresina' in fab:
-        cor = 'background-color: #E6F4EA; color: #000000;'
+        cor = 'background-color: #E6F4EA; color: #000000;' # Verde super claro
     elif 'pernambuco' in fab:
-        cor = 'background-color: #FEF7E0; color: #000000;'
+        cor = 'background-color: #FEF7E0; color: #000000;' # Amarelo super claro
     elif 'joão pessoa' in fab or 'joao pessoa' in fab:
-        cor = 'background-color: #F4F0F8; color: #000000;'
+        cor = 'background-color: #F4F0F8; color: #000000;' # Lilás super claro
     else:
-        cor = '' 
+        cor = '' # Sem cor para as restantes
+        
     return [cor] * len(row)
 
-# --- 1. FUNÇÕES DE LIMPEZA DOS DADOS (COM CACHE DE NUVEM) ---
-# O ttl=300 faz o painel ir ao Google Drive a cada 5 minutos ver se há atualizações
-@st.cache_data(ttl=300)
+# --- 1. FUNÇÕES DE LIMPEZA DOS DADOS (COM CACHE DE NUVEM E NOVO FORMATO) ---
+@st.cache_data(ttl=300) # Atualiza sozinho do Google Drive a cada 5 minutos
 def carregar_dados(caminho_arquivo):
+    # ==========================================
+    # TRATAMENTO DA ABA: ESTOQUE LIVRE
+    # ==========================================
     df_est_raw = pd.read_excel(caminho_arquivo, sheet_name='Estoque Livre', header=None)
     
     linha_cabecalho_est = 0
     for i in range(15):
-        if any('Desc. Prod' in str(val) for val in df_est_raw.iloc[i].tolist()):
+        # Agora procura pelo formato antigo ou pelo novo ("Cod. | Desc.")
+        if any('Desc. Prod' in str(val) or 'Cod. | Desc.' in str(val) for val in df_est_raw.iloc[i].tolist()):
             linha_cabecalho_est = i
             break
             
     df_estoque = df_est_raw.iloc[linha_cabecalho_est + 1:].copy()
     df_estoque.columns = df_est_raw.iloc[linha_cabecalho_est].astype(str).str.strip()
     
-    col_fab_est = next((c for c in df_estoque.columns if 'Fab' in c), None)
-    col_prod_est = next((c for c in df_estoque.columns if 'Desc. Prod' in c), None)
-    col_tot_est = next((c for c in df_estoque.columns if 'Total' in c), None)
+    # Mapeamento flexível das colunas do Estoque
+    col_fab_est = next((c for c in df_estoque.columns if 'Fab' in c or 'Fábrica' in c or 'Fabrica' in c), None)
+    col_prod_est = next((c for c in df_estoque.columns if 'Desc. Prod' in c or 'Cod. | Desc.' in c), None)
+    col_tot_est = next((c for c in df_estoque.columns if 'Total' in c or 'Estoque' in c), None)
 
     df_estoque = df_estoque[[col_fab_est, col_prod_est, col_tot_est]]
     df_estoque.columns = ['Fabrica', 'Produto', 'Estoque_Livre']
@@ -77,19 +89,23 @@ def carregar_dados(caminho_arquivo):
 
     df_estoque['Nome_Limpo'] = df_estoque['Produto'].apply(limpar_nome_produto)
 
+    # ==========================================
+    # TRATAMENTO DA ABA: PRODUÇÃO
+    # ==========================================
     df_prod_raw = pd.read_excel(caminho_arquivo, sheet_name='Produção', header=None)
     
     linha_cabecalho_prod = 0
     for i in range(15):
-        if any('Desc. Prod' in str(val) for val in df_prod_raw.iloc[i].tolist()):
+        if any('Desc. Prod' in str(val) or 'Cod. | Desc.' in str(val) for val in df_prod_raw.iloc[i].tolist()):
             linha_cabecalho_prod = i
             break
             
     df_prod = df_prod_raw.iloc[linha_cabecalho_prod + 1:].copy()
     df_prod.columns = df_prod_raw.iloc[linha_cabecalho_prod].astype(str).str.strip()
     
-    col_fab_p = next((c for c in df_prod.columns if 'Fab' in c), None)
-    col_prod_p = next((c for c in df_prod.columns if 'Desc. Prod' in c), None)
+    # Mapeamento flexível das colunas da Produção
+    col_fab_p = next((c for c in df_prod.columns if 'Fab' in c or 'Fábrica' in c or 'Fabrica' in c), None)
+    col_prod_p = next((c for c in df_prod.columns if 'Desc. Prod' in c or 'Cod. | Desc.' in c), None)
 
     df_prod[col_fab_p] = df_prod[col_fab_p].ffill()
     df_prod = df_prod.dropna(subset=[col_prod_p])
@@ -98,7 +114,9 @@ def carregar_dados(caminho_arquivo):
     
     idx_prod = list(df_prod.columns).index(col_prod_p)
     colunas_datas_brutas = list(df_prod.columns)[idx_prod + 1:]
-    colunas_datas = [c for c in colunas_datas_brutas if str(c).strip().lower() not in ['data', 'nan', 'total', 'none']]
+    
+    # Adicionada a regra para ignorar a nova coluna "Grand Total"
+    colunas_datas = [c for c in colunas_datas_brutas if str(c).strip().lower() not in ['data', 'nan', 'total', 'none', 'grand total']]
     
     df_prod_melt = pd.melt(df_prod, 
                            id_vars=[col_fab_p, col_prod_p], 
@@ -126,12 +144,13 @@ st.title("📦 Painel Estoque e Produção")
 # --- BOTÃO LATERAL PARA ATUALIZAÇÃO MANUAL ---
 with st.sidebar:
     st.markdown("### Sincronização")
-    st.write("O painel atualiza sozinho a cada 5 minutos. Clique abaixo se precisar de atualizar imediatamente.")
+    st.write("O painel atualiza sozinho a cada 5 minutos. Clique abaixo se precisar de atualizar imediatamente após alterar no Drive.")
     if st.button("🔄 Puxar Dados do Drive Agora"):
         st.cache_data.clear() # Limpa a memória e obriga o Python a ir ao Google Drive
         st.success("Painel atualizado!")
 
 # --- CONEXÃO COM O GOOGLE DRIVE ---
+# O ID que copiou do seu Google Drive
 id_do_ficheiro = "10tFQQr-iRRXOdZb26wb2riXByjOmtZuj" 
 url_excel = f"https://drive.google.com/uc?export=download&id={id_do_ficheiro}"
 
