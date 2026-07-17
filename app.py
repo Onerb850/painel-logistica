@@ -30,7 +30,7 @@ def extrair_codigo(nome_original):
         return nome_str.split('|')[0].strip()
     return "---"
 
-# --- 1. FUNÇÕES DE LIMPEZA DOS DADOS E FILTRO DE FÁBRICAS ---
+# --- 1. FUNÇÕES DE LIMPEZA DOS DADOS E FILTRO DE FÁBRICAS (COM BLINDAGEM ANTI-ERRO) ---
 @st.cache_data(ttl=300) 
 def carregar_dados(caminho_arquivo):
     
@@ -38,37 +38,53 @@ def carregar_dados(caminho_arquivo):
     fabricas_alvo = ['pernambuco', 'aquiraz', 'teresina', 'maranhão', 'maranhao', 'fonte da mata']
     pattern_fabricas = '|'.join(fabricas_alvo)
 
+    # Função auxiliar interna para destrinchar o Layout Compacto do Excel
+    def classificar_linha(val):
+        val_str = str(val).lower()
+        if '|' in val_str:
+            return 'Produto'
+        if 'f.' in val_str or 'cdr' in val_str or any(f in val_str for f in fabricas_alvo):
+            return 'Fabrica'
+        return 'Ignorar'
+
     # ==========================================
     # TRATAMENTO DA ABA: ESTOQUE LIVRE
     # ==========================================
     df_est_raw = pd.read_excel(caminho_arquivo, sheet_name='Estoque Livre', header=None)
     
+    # Procura onde está o cabeçalho real, independentemente do formato
     linha_cabecalho_est = 0
     for i in range(15):
-        if any('Desc. Prod' in str(val) or 'Cod. | Desc.' in str(val) for val in df_est_raw.iloc[i].tolist()):
+        linha_atual = str(df_est_raw.iloc[i].tolist()).lower()
+        if 'row labels' in linha_atual or 'rótulos' in linha_atual or 'desc. prod' in linha_atual or 'cod.' in linha_atual:
             linha_cabecalho_est = i
             break
             
     df_estoque = df_est_raw.iloc[linha_cabecalho_est + 1:].copy()
     df_estoque.columns = df_est_raw.iloc[linha_cabecalho_est].astype(str).str.strip()
     
-    col_fab_est = next((c for c in df_estoque.columns if 'Fab' in c or 'Fábrica' in c or 'Fabrica' in c), None)
-    col_prod_est = next((c for c in df_estoque.columns if 'Desc. Prod' in c or 'Cod. | Desc.' in c), None)
-    col_tot_est = next((c for c in df_estoque.columns if 'Total' in c or 'Estoque' in c), None)
+    # DEFESA 1: Lendo o formato "Compacto" (Tudo na coluna Row Labels)
+    if 'Row Labels' in df_estoque.columns or 'Rótulos de Linha' in df_estoque.columns:
+        col_mista = 'Row Labels' if 'Row Labels' in df_estoque.columns else 'Rótulos de Linha'
+        col_tot = next((c for c in df_estoque.columns if 'Estoque' in c or 'Total' in c), df_estoque.columns[1])
+        
+        df_estoque['Tipo'] = df_estoque[col_mista].apply(classificar_linha)
+        df_estoque['Fabrica'] = df_estoque.apply(lambda row: row[col_mista] if row['Tipo'] == 'Fabrica' else None, axis=1).ffill()
+        df_estoque = df_estoque[df_estoque['Tipo'] == 'Produto']
+        df_estoque = df_estoque.rename(columns={col_mista: 'Produto', col_tot: 'Estoque_Livre'})
+        
+    # DEFESA 2: Lendo o formato "Tabular" normal (Versões antigas)
+    else:
+        col_fab = next((c for c in df_estoque.columns if 'Fab' in c or 'Fábrica' in c or 'Fabrica' in c), None)
+        col_prod = next((c for c in df_estoque.columns if 'Desc. Prod' in c or 'Cod. | Desc.' in c), None)
+        col_tot = next((c for c in df_estoque.columns if 'Total' in c or 'Estoque' in c), None)
+        df_estoque = df_estoque.rename(columns={col_fab: 'Fabrica', col_prod: 'Produto', col_tot: 'Estoque_Livre'})
+        df_estoque['Fabrica'] = df_estoque['Fabrica'].ffill()
 
-    df_estoque = df_estoque[[col_fab_est, col_prod_est, col_tot_est]]
-    df_estoque.columns = ['Fabrica', 'Produto', 'Estoque_Livre']
-    
-    df_estoque['Fabrica'] = df_estoque['Fabrica'].ffill()
-    df_estoque = df_estoque.dropna(subset=['Produto'])
-    df_estoque = df_estoque[~df_estoque['Fabrica'].astype(str).str.contains('Total', na=False, case=False)]
-    df_estoque = df_estoque[~df_estoque['Produto'].astype(str).str.contains('Total', na=False, case=False)]
-    
-    # Mantém apenas as fábricas selecionadas
+    # Aplica os filtros logísticos
+    df_estoque = df_estoque[['Fabrica', 'Produto', 'Estoque_Livre']].dropna(subset=['Produto'])
     df_estoque = df_estoque[df_estoque['Fabrica'].astype(str).str.lower().str.contains(pattern_fabricas, na=False)]
-    
     df_estoque['Estoque_Livre'] = pd.to_numeric(df_estoque['Estoque_Livre'], errors='coerce').fillna(0)
-    
     df_estoque['Nome_Limpo'] = df_estoque['Produto'].apply(limpar_nome_produto)
 
     # ==========================================
@@ -78,36 +94,44 @@ def carregar_dados(caminho_arquivo):
     
     linha_cabecalho_prod = 0
     for i in range(15):
-        if any('Desc. Prod' in str(val) or 'Cod. | Desc.' in str(val) for val in df_prod_raw.iloc[i].tolist()):
+        linha_atual = str(df_prod_raw.iloc[i].tolist()).lower()
+        if 'row labels' in linha_atual or 'rótulos' in linha_atual or 'desc. prod' in linha_atual or 'cod.' in linha_atual:
             linha_cabecalho_prod = i
             break
             
     df_prod = df_prod_raw.iloc[linha_cabecalho_prod + 1:].copy()
     df_prod.columns = df_prod_raw.iloc[linha_cabecalho_prod].astype(str).str.strip()
     
-    col_fab_p = next((c for c in df_prod.columns if 'Fab' in c or 'Fábrica' in c or 'Fabrica' in c), None)
-    col_prod_p = next((c for c in df_prod.columns if 'Desc. Prod' in c or 'Cod. | Desc.' in c), None)
+    # DEFESA 1: Lendo o formato "Compacto"
+    if 'Row Labels' in df_prod.columns or 'Rótulos de Linha' in df_prod.columns:
+        col_mista = 'Row Labels' if 'Row Labels' in df_prod.columns else 'Rótulos de Linha'
+        
+        df_prod['Tipo'] = df_prod[col_mista].apply(classificar_linha)
+        df_prod['Fabrica'] = df_prod.apply(lambda row: row[col_mista] if row['Tipo'] == 'Fabrica' else None, axis=1).ffill()
+        df_prod = df_prod[df_prod['Tipo'] == 'Produto']
+        df_prod = df_prod.rename(columns={col_mista: 'Produto'})
+        
+        colunas_datas = [c for c in df_prod.columns if str(c).strip().lower() not in ['produto', 'tipo', 'fabrica', 'nan', 'total', 'none', 'grand total', 'column labels']]
+        
+    # DEFESA 2: Lendo o formato "Tabular" normal
+    else:
+        col_fab = next((c for c in df_prod.columns if 'Fab' in c or 'Fábrica' in c or 'Fabrica' in c), None)
+        col_prod = next((c for c in df_prod.columns if 'Desc. Prod' in c or 'Cod. | Desc.' in c), None)
+        df_prod = df_prod.rename(columns={col_fab: 'Fabrica', col_prod: 'Produto'})
+        df_prod['Fabrica'] = df_prod['Fabrica'].ffill()
+        
+        idx_prod = list(df_prod.columns).index('Produto')
+        colunas_datas = [c for c in list(df_prod.columns)[idx_prod + 1:] if str(c).strip().lower() not in ['data', 'nan', 'total', 'none', 'grand total']]
 
-    df_prod[col_fab_p] = df_prod[col_fab_p].ffill()
-    df_prod = df_prod.dropna(subset=[col_prod_p])
-    df_prod = df_prod[~df_prod[col_fab_p].astype(str).str.contains('Total', na=False, case=False)]
-    df_prod = df_prod[~df_prod[col_prod_p].astype(str).str.contains('Total', na=False, case=False)]
-    
-    # Mantém apenas as fábricas selecionadas
-    df_prod = df_prod[df_prod[col_fab_p].astype(str).str.lower().str.contains(pattern_fabricas, na=False)]
-    
-    idx_prod = list(df_prod.columns).index(col_prod_p)
-    colunas_datas_brutas = list(df_prod.columns)[idx_prod + 1:]
-    
-    colunas_datas = [c for c in colunas_datas_brutas if str(c).strip().lower() not in ['data', 'nan', 'total', 'none', 'grand total']]
+    # Aplica os filtros logísticos e converte datas
+    df_prod = df_prod.dropna(subset=['Produto'])
+    df_prod = df_prod[df_prod['Fabrica'].astype(str).str.lower().str.contains(pattern_fabricas, na=False)]
     
     df_prod_melt = pd.melt(df_prod, 
-                           id_vars=[col_fab_p, col_prod_p], 
+                           id_vars=['Fabrica', 'Produto'], 
                            value_vars=colunas_datas, 
                            var_name='Data_Producao', 
                            value_name='Qtd_Produzida')
-    
-    df_prod_melt.rename(columns={col_fab_p: 'Fabrica', col_prod_p: 'Produto'}, inplace=True)
     
     df_prod_melt['Qtd_Produzida'] = pd.to_numeric(df_prod_melt['Qtd_Produzida'], errors='coerce')
     df_prod_melt = df_prod_melt.dropna(subset=['Qtd_Produzida'])
@@ -115,7 +139,6 @@ def carregar_dados(caminho_arquivo):
     
     df_prod_melt['Data_Producao'] = df_prod_melt['Data_Producao'].apply(parse_data)
     df_prod_melt = df_prod_melt.dropna(subset=['Data_Producao'])
-
     df_prod_melt['Nome_Limpo'] = df_prod_melt['Produto'].apply(limpar_nome_produto)
 
     return df_estoque, df_prod_melt
@@ -224,10 +247,10 @@ try:
         st.subheader("Monitoramento de Oportunidades")
         st.write("Aqui você visualiza rapidamente os produtos com maior volume de estoque disponível nas fábricas focais.")
         
-        # Agora agrupa por "Produto" (que já traz o Código + Descrição) em vez de "Nome_Limpo"
+        # Agrupa pelo código original completo + fábrica
         df_oportunidades = df_estoque.groupby(['Fabrica', 'Produto'])['Estoque_Livre'].sum().reset_index()
         
-        # BLINDAGEM ATUALIZADA: Só mostra oportunidades com estoque MAIOR QUE 100 hl
+        # Filtra apenas volumes maiores que 100 hl
         df_oportunidades = df_oportunidades[df_oportunidades['Estoque_Livre'] > 100]
         
         lista_fabs_disp = sorted(df_oportunidades['Fabrica'].unique())
@@ -241,7 +264,7 @@ try:
             
         df_oportunidades = df_oportunidades.sort_values(by='Estoque_Livre', ascending=False)
         
-        # Renomeia a coluna para ficar claro o que estamos a ver
+        # Renomeia e formata para a visualização limpa
         df_oportunidades.rename(columns={'Produto': 'Produto (Código | Descrição)', 'Estoque_Livre': 'Volume Disponível (hl)'}, inplace=True)
         df_oportunidades_disp = df_oportunidades.copy()
         
